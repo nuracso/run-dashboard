@@ -9468,10 +9468,10 @@
         ];
         const mShort = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
 
-        const aLeft = Math.round(W * 0.04);
-        const aRight = Math.round(W * 0.96);
-        const aTop = Math.round(H * 0.035);
-        const aBot = Math.round(H * 0.775);
+        const aLeft = Math.round(W * 0.018);
+        const aRight = Math.round(W * 0.982);
+        const aTop = Math.round(H * 0.018);
+        const aBot = Math.round(H * 0.778);
         const aW = aRight - aLeft;
         const aH = aBot - aTop;
 
@@ -9489,7 +9489,7 @@
             heroRunIdx = idx;
           }
         });
-        const simKey = `${year}|${W}x${H}|${sortedRuns.length}|${Math.round(maxRunDist * 10)}|${sortedRuns[0] ? sortedRuns[0].dateStr : ''}`;
+        const simKey = `v2|${year}|${W}x${H}|${sortedRuns.length}|${Math.round(maxRunDist * 10)}|${sortedRuns[0] ? sortedRuns[0].dateStr : ''}`;
         if (!st._bubblesSim || st._bubblesSim.key !== simKey) {
           const items = [];
           const seenMonths = new Set();
@@ -9524,18 +9524,34 @@
             });
           });
 
-          // Scale radii so total packed circle area fills ~58% of the upper chamber cleanly
-          const sumBaseArea = items.reduce((s, it) => s + Math.PI * it.baseR * it.baseR, 0) || 1;
-          const targetArea = aW * aH * 0.57;
-          const kScale = Math.sqrt(targetArea / sumBaseArea);
-          const minR = Math.max(10, W * 0.011);
-          const maxR = Math.min(aW * 0.23, W * 0.145);
+          // Make hero bubble MASSIVE, centered, and surrounded by all other bubbles!
+          const heroItem = items.find(it => it.kind === 'hero');
+          const heroR = heroItem ? Math.min(aW * 0.245, W * 0.225, aH * 0.22) : 0;
+          const heroArea = heroItem ? Math.PI * heroR * heroR : 0;
+          const nonHeroArea = items.reduce((s, it) => s + (it.kind === 'hero' ? 0 : Math.PI * it.baseR * it.baseR), 0) || 1;
+          // Target ~88% full chamber visual fill so bubbles pack densely wall-to-wall!
+          const targetArea = Math.max(heroArea * 1.5, aW * aH * 0.88 - heroArea);
+          const kScale = Math.sqrt(targetArea / nonHeroArea);
+          const minR = Math.max(12, W * 0.015);
+          const maxR = Math.min(aW * 0.115, W * 0.095);
           items.forEach((it, i) => {
-            it.r = Math.max(minR, Math.min(it.kind === 'hero' ? maxR * 1.18 : maxR, it.baseR * kScale));
-            it.x = aLeft + it.r + hRand(i * 13.7 + 5) * Math.max(10, aW - it.r * 2);
-            it.y = aTop - it.r * 1.2 - hRand(i * 7.1) * 40;
-            it.vx = (hRand(i * 3.9 + 1) - 0.5) * 4.5;
-            it.vy = 2.0 + hRand(i * 9.3) * 2.5;
+            if (it.kind === 'hero') {
+              it.r = heroR;
+              it.x = W * 0.50;
+              it.y = aTop - heroR * 0.6;
+              it.vx = 0;
+              it.vy = 3.2;
+              // Force hero bubble to drop early-mid (around 32% in) so remaining bubbles wrap & surround it!
+              it.spawnRank = Math.floor(items.length * 0.30);
+            } else {
+              it.r = Math.max(minR, Math.min(it.kind === 'month' ? maxR * 1.05 : maxR, it.baseR * kScale));
+              // Bias spawns slightly outward when hero is about to land so bubbles embrace both sides
+              const rBias = hRand(i * 13.7 + 5);
+              it.x = aLeft + it.r + rBias * Math.max(10, aW - it.r * 2);
+              it.y = aTop - it.r * 1.15 - hRand(i * 7.1) * 32;
+              it.vx = (hRand(i * 3.9 + 1) - 0.5) * 4.2;
+              it.vy = 2.2 + hRand(i * 9.3) * 2.4;
+            }
             it.active = false;
             it.kf = null;
           });
@@ -9570,13 +9586,19 @@
               for (let i = 0; i < al; i++) {
                 const a = activeList[i];
                 a.vy += grav;
-                a.vx *= damping;
-                a.vy *= damping;
+                if (a.kind === 'hero') {
+                  a.vx += (W * 0.50 - a.x) * 0.006;
+                  a.vx *= 0.88;
+                  a.vy *= 0.96;
+                } else {
+                  a.vx *= damping;
+                  a.vy *= damping;
+                }
                 a.x += a.vx;
                 a.y += a.vy;
               }
               // Collisions (2 relaxation passes for rock-solid tight packing)
-              for (let pass = 0; pass < 2; pass++) {
+              for (let pass = 0; pass < 3; pass++) {
                 for (let i = 0; i < al; i++) {
                   const a = activeList[i];
                   if (a.x - a.r < aLeft) { a.x = aLeft + a.r; a.vx = Math.abs(a.vx) * bounce; }
@@ -9589,14 +9611,16 @@
                     const b = activeList[j];
                     const dx = b.x - a.x;
                     const dy = b.y - a.y;
-                    const minD = a.r + b.r + 1.2;
+                    const minD = a.r + b.r + 0.35;
                     const distSq = dx * dx + dy * dy;
                     if (distSq < minD * minD && distSq > 0.0001) {
                       const d = Math.sqrt(distSq);
                       const nx = dx / d, ny = dy / d;
                       const overlap = minD - d;
-                      const wA = b.r / (a.r + b.r);
-                      const wB = a.r / (a.r + b.r);
+                      const mA = a.kind === 'hero' ? a.r * 5.0 : a.r;
+                      const mB = b.kind === 'hero' ? b.r * 5.0 : b.r;
+                      const wA = mB / (mA + mB);
+                      const wB = mA / (mA + mB);
                       a.x -= nx * overlap * wA;
                       a.y -= ny * overlap * wA;
                       b.x += nx * overlap * wB;

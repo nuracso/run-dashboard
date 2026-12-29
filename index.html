@@ -9489,7 +9489,7 @@
             heroRunIdx = idx;
           }
         });
-        const simKey = `v2|${year}|${W}x${H}|${sortedRuns.length}|${Math.round(maxRunDist * 10)}|${sortedRuns[0] ? sortedRuns[0].dateStr : ''}`;
+        const simKey = `v3|${year}|${W}x${H}|${sortedRuns.length}|${Math.round(maxRunDist * 10)}|${sortedRuns[0] ? sortedRuns[0].dateStr : ''}`;
         if (!st._bubblesSim || st._bubblesSim.key !== simKey) {
           const items = [];
           const seenMonths = new Set();
@@ -9541,8 +9541,8 @@
               it.y = aTop - heroR * 0.6;
               it.vx = 0;
               it.vy = 3.2;
-              // Force hero bubble to drop early-mid (around 32% in) so remaining bubbles wrap & surround it!
-              it.spawnRank = Math.floor(items.length * 0.30);
+              // Drop hero bubble near the climax (78% in) right onto the middle pile, then final 22% surround & crown it!
+              it.spawnRank = Math.floor(items.length * 0.78);
             } else {
               it.r = Math.max(minR, Math.min(it.kind === 'month' ? maxR * 1.05 : maxR, it.baseR * kScale));
               // Bias spawns slightly outward when hero is about to land so bubbles embrace both sides

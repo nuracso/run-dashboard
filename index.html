@@ -995,6 +995,7 @@
             <button type="button" data-wr-tpl="overlay" class="wr-tpl-btn px-2.5 py-1.5 text-xs font-bold rounded-lg bg-white text-slate-600 border border-slate-200 hover:text-slate-900">OVERLAY</button>
             <button type="button" data-wr-tpl="poster" class="wr-tpl-btn px-2.5 py-1.5 text-xs font-bold rounded-lg bg-white text-slate-600 border border-slate-200 hover:text-slate-900">POSTER</button>
             <button type="button" data-wr-tpl="story27" class="wr-tpl-btn px-2.5 py-1.5 text-xs font-bold rounded-lg bg-white text-slate-600 border border-slate-200 hover:text-slate-900">STORY27</button>
+            <button type="button" data-wr-tpl="bubbles" class="wr-tpl-btn px-2.5 py-1.5 text-xs font-bold rounded-lg bg-white text-slate-600 border border-slate-200 hover:text-slate-900">BUBBLES</button>
           </div>
           <div class="flex flex-wrap items-center gap-2.5">
             <div class="flex items-center gap-1 bg-slate-200/70 p-0.5 rounded-lg">
@@ -9443,6 +9444,354 @@
         return;
       }
 
+      if (st.tpl === 'bubbles') {
+        // Physics-based falling rainbow bubbles / circle-packing annual recap (inspired by @weishuoluo / @runarchive.js)
+        const isDark = st.theme === 'dark';
+        const bgCol = isDark ? '#0B0D11' : '#F8F8F6';
+        const yrCol = isDark ? 'rgba(255,255,255,0.14)' : '#374151';
+        const inkCol = isDark ? '#F8FAFC' : '#0F172A';
+        const muteCol = isDark ? 'rgba(248,250,252,0.58)' : 'rgba(15,23,42,0.58)';
+        const borderCol = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.10)';
+        const monthColors = [
+          '#2563EB', // JAN Royal Blue
+          '#3B82F6', // FEB Bright Blue
+          '#06B6D4', // MAR Cyan
+          '#14B8A6', // APR Teal
+          '#10B981', // MAY Emerald
+          '#22C55E', // JUN Green
+          '#84CC16', // JUL Lime
+          '#F59E0B', // AUG Amber
+          '#EC4899', // SEP Pink/Magenta
+          '#A855F7', // OCT Purple
+          '#6366F1', // NOV Indigo
+          '#4F46E5'  // DEC Deep Indigo
+        ];
+        const mShort = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+
+        const aLeft = Math.round(W * 0.04);
+        const aRight = Math.round(W * 0.96);
+        const aTop = Math.round(H * 0.035);
+        const aBot = Math.round(H * 0.775);
+        const aW = aRight - aLeft;
+        const aH = aBot - aTop;
+
+        const hRand = (n) => {
+          const x = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+          return x - Math.floor(x);
+        };
+
+        // Precompute deterministic 2D physics simulation once per dataset/size
+        const sortedRuns = runs.slice().sort((a, b) => String(a.dateStr || '').localeCompare(String(b.dateStr || '')));
+        let maxRunDist = 0, heroRunIdx = -1;
+        sortedRuns.forEach((r, idx) => {
+          if ((r.distKm || 0) > maxRunDist) {
+            maxRunDist = r.distKm || 0;
+            heroRunIdx = idx;
+          }
+        });
+        const simKey = `${year}|${W}x${H}|${sortedRuns.length}|${Math.round(maxRunDist * 10)}|${sortedRuns[0] ? sortedRuns[0].dateStr : ''}`;
+        if (!st._bubblesSim || st._bubblesSim.key !== simKey) {
+          const items = [];
+          const seenMonths = new Set();
+          sortedRuns.forEach((r, idx) => {
+            const m = Math.max(0, Math.min(11, (r.monthIdx != null ? r.monthIdx : 0)));
+            if (!seenMonths.has(m)) {
+              seenMonths.add(m);
+              items.push({
+                kind: 'month',
+                month: m,
+                label: mShort[m],
+                color: monthColors[m],
+                baseR: 1.48,
+                spawnRank: items.length,
+                distKm: 0, durSec: 0, elevM: 0, normPts: null, dateStr: r.dateStr || ''
+              });
+            }
+            const isHero = (idx === heroRunIdx && (r.distKm || 0) >= 8);
+            const km = Math.max(0.5, r.distKm || 3);
+            items.push({
+              kind: isHero ? 'hero' : 'run',
+              month: m,
+              label: isHero ? `${km.toFixed(1)}` : `${km.toFixed(1)}`,
+              color: isHero ? '#FC4C02' : monthColors[m],
+              baseR: isHero ? Math.max(2.9, Math.min(4.2, Math.sqrt(km) * 0.68)) : Math.max(0.68, Math.min(2.15, Math.sqrt(km) * 0.43)),
+              spawnRank: items.length,
+              distKm: r.distKm || 0,
+              durSec: r.durSec || 0,
+              elevM: r.elevM || 0,
+              normPts: r.normPts || null,
+              dateStr: r.dateStr || ''
+            });
+          });
+
+          // Scale radii so total packed circle area fills ~58% of the upper chamber cleanly
+          const sumBaseArea = items.reduce((s, it) => s + Math.PI * it.baseR * it.baseR, 0) || 1;
+          const targetArea = aW * aH * 0.57;
+          const kScale = Math.sqrt(targetArea / sumBaseArea);
+          const minR = Math.max(10, W * 0.011);
+          const maxR = Math.min(aW * 0.23, W * 0.145);
+          items.forEach((it, i) => {
+            it.r = Math.max(minR, Math.min(it.kind === 'hero' ? maxR * 1.18 : maxR, it.baseR * kScale));
+            it.x = aLeft + it.r + hRand(i * 13.7 + 5) * Math.max(10, aW - it.r * 2);
+            it.y = aTop - it.r * 1.2 - hRand(i * 7.1) * 40;
+            it.vx = (hRand(i * 3.9 + 1) - 0.5) * 4.5;
+            it.vy = 2.0 + hRand(i * 9.3) * 2.5;
+            it.active = false;
+            it.kf = null;
+          });
+
+          // Bake deterministic gravity + circle-circle collision keyframes (0..TOTAL_KFS)
+          const N = items.length;
+          const TOTAL_KFS = 110;
+          const SPAWN_END_KF = 88;
+          const SUB_STEPS = 4;
+          const grav = H * 0.00145;
+          const damping = 0.985;
+          const bounce = 0.22;
+
+          items.forEach(it => {
+            it.spawnKf = N > 1 ? Math.floor((it.spawnRank / (N - 1)) * SPAWN_END_KF) : 0;
+            it.xs = new Float32Array(TOTAL_KFS + 1);
+            it.ys = new Float32Array(TOTAL_KFS + 1);
+          });
+
+          const activeList = [];
+          for (let kf = 0; kf <= TOTAL_KFS; kf++) {
+            for (let i = 0; i < N; i++) {
+              const it = items[i];
+              if (!it.active && it.spawnKf <= kf) {
+                it.active = true;
+                activeList.push(it);
+              }
+            }
+            for (let stp = 0; stp < SUB_STEPS; stp++) {
+              const al = activeList.length;
+              // Integrate
+              for (let i = 0; i < al; i++) {
+                const a = activeList[i];
+                a.vy += grav;
+                a.vx *= damping;
+                a.vy *= damping;
+                a.x += a.vx;
+                a.y += a.vy;
+              }
+              // Collisions (2 relaxation passes for rock-solid tight packing)
+              for (let pass = 0; pass < 2; pass++) {
+                for (let i = 0; i < al; i++) {
+                  const a = activeList[i];
+                  if (a.x - a.r < aLeft) { a.x = aLeft + a.r; a.vx = Math.abs(a.vx) * bounce; }
+                  if (a.x + a.r > aRight) { a.x = aRight - a.r; a.vx = -Math.abs(a.vx) * bounce; }
+                  if (a.y + a.r > aBot) { a.y = aBot - a.r; a.vy = -Math.abs(a.vy) * bounce; a.vx *= 0.88; }
+                }
+                for (let i = 0; i < al; i++) {
+                  const a = activeList[i];
+                  for (let j = i + 1; j < al; j++) {
+                    const b = activeList[j];
+                    const dx = b.x - a.x;
+                    const dy = b.y - a.y;
+                    const minD = a.r + b.r + 1.2;
+                    const distSq = dx * dx + dy * dy;
+                    if (distSq < minD * minD && distSq > 0.0001) {
+                      const d = Math.sqrt(distSq);
+                      const nx = dx / d, ny = dy / d;
+                      const overlap = minD - d;
+                      const wA = b.r / (a.r + b.r);
+                      const wB = a.r / (a.r + b.r);
+                      a.x -= nx * overlap * wA;
+                      a.y -= ny * overlap * wA;
+                      b.x += nx * overlap * wB;
+                      b.y += ny * overlap * wB;
+                      const rvx = b.vx - a.vx, rvy = b.vy - a.vy;
+                      const vn = rvx * nx + rvy * ny;
+                      if (vn < 0) {
+                        const imp = -(1 + bounce) * vn * 0.5;
+                        a.vx -= imp * nx;
+                        a.vy -= imp * ny;
+                        b.vx += imp * nx;
+                        b.vy += imp * ny;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            for (let i = 0; i < N; i++) {
+              const it = items[i];
+              it.xs[kf] = it.x;
+              it.ys[kf] = it.y;
+            }
+          }
+
+          // Precompute prefix totals for instant O(1) footer count-up
+          st._bubblesSim = { key: simKey, items, totalKfs: TOTAL_KFS, totalRuns: sortedRuns.length };
+        }
+
+        const sim = st._bubblesSim;
+        const fKf = p * sim.totalKfs;
+        const kf0 = Math.min(sim.totalKfs, Math.floor(fKf));
+        const kf1 = Math.min(sim.totalKfs, kf0 + 1);
+        const frac = fKf - kf0;
+
+        // 1. Card background + crisp subtle border
+        ctx.fillStyle = bgCol;
+        ctx.fillRect(0, 0, W, H);
+        ctx.strokeStyle = borderCol;
+        ctx.lineWidth = Math.max(2, W * 0.0025);
+        ctx.strokeRect(W * 0.012, H * 0.010, W * 0.976, H * 0.980);
+
+        // 2. Giant stacked ultra-bold year numerals ("20" / "26") inside upper chamber
+        const yrStr = String(year);
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = yrCol;
+        const yrFontPx = Math.round(W * 0.54);
+        ctx.font = `900 ${yrFontPx}px Inter, system-ui, sans-serif`;
+        ctx.fillText(yrStr.slice(0, 2), W * 0.5, aTop + aH * 0.30);
+        ctx.fillText(yrStr.slice(2, 4), W * 0.5, aTop + aH * 0.69);
+        ctx.restore();
+
+        // 3. Draw falling & stacked bubbles clipped strictly inside the upper chamber
+        let cumKm = 0, cumActs = 0, cumDur = 0, cumElev = 0, latestMonth = -1;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(aLeft - 6, 0, aW + 12, aBot + 4);
+        ctx.clip();
+
+        // Draw normal & month bubbles first, then hero big orange bubble on top so it pops cleanly!
+        let heroDraw = null;
+        for (let i = 0; i < sim.items.length; i++) {
+          const it = sim.items[i];
+          if (it.spawnKf > kf0) continue;
+          const bx = it.xs[kf0] + (it.xs[kf1] - it.xs[kf0]) * frac;
+          const by = it.ys[kf0] + (it.ys[kf1] - it.ys[kf0]) * frac;
+          if (it.kind !== 'month') {
+            cumKm += it.distKm;
+            cumActs += 1;
+            cumDur += it.durSec;
+            cumElev += it.elevM;
+          }
+          if (it.month > latestMonth) latestMonth = it.month;
+          if (it.kind === 'hero') {
+            heroDraw = { it, bx, by };
+            continue;
+          }
+          // Bubble fill + subtle glossy highlight + hairline rim
+          ctx.beginPath();
+          ctx.arc(bx, by, it.r, 0, Math.PI * 2);
+          ctx.fillStyle = it.color;
+          ctx.fill();
+          ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.12)';
+          ctx.lineWidth = Math.max(1, W * 0.0014);
+          ctx.stroke();
+
+          if (it.kind === 'month') {
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = '#0F172A';
+            ctx.font = `900 ${Math.round(it.r * 0.56)}px Inter, system-ui, sans-serif`;
+            ctx.fillText(it.label, bx, by + 1);
+          } else {
+            // Optional tiny dark GPS route silhouette inside bubble
+            if (it.normPts && it.normPts.length >= 2 && it.r >= W * 0.017) {
+              drawWrPolyline(ctx, it.normPts, bx, by - it.r * 0.14, it.r * 0.48, 'rgba(15,23,42,0.72)', Math.max(1.0, W * 0.0013), 0.78);
+            }
+            if (it.r >= W * 0.019) {
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillStyle = '#0F172A';
+              ctx.font = `800 ${Math.round(it.r * 0.44)}px Inter, system-ui, sans-serif`;
+              ctx.fillText(it.label, bx, it.normPts && it.normPts.length >= 2 ? by + it.r * 0.42 : by + 1);
+            }
+          }
+        }
+
+        // Draw hero longest-run bright orange bubble on top
+        if (heroDraw) {
+          const { it, bx, by } = heroDraw;
+          ctx.save();
+          ctx.shadowColor = 'rgba(252,76,2,0.34)';
+          ctx.shadowBlur = 18;
+          ctx.beginPath();
+          ctx.arc(bx, by, it.r, 0, Math.PI * 2);
+          ctx.fillStyle = '#FC4C02';
+          ctx.fill();
+          ctx.restore();
+          ctx.strokeStyle = isDark ? '#FFFFFF' : 'rgba(15,23,42,0.18)';
+          ctx.lineWidth = Math.max(2, W * 0.0028);
+          ctx.beginPath();
+          ctx.arc(bx, by, it.r, 0, Math.PI * 2);
+          ctx.stroke();
+
+          if (it.normPts && it.normPts.length >= 2) {
+            drawWrPolyline(ctx, it.normPts, bx, by, it.r * 0.68, 'rgba(255,255,255,0.42)', Math.max(1.8, W * 0.0025), 0.85);
+          }
+          // Date pill label (e.g. "DEC 20")
+          let dateLbl = '';
+          if (it.dateStr && it.dateStr.length >= 10) {
+            const mo = parseInt(it.dateStr.slice(5, 7), 10) - 1;
+            const dy = parseInt(it.dateStr.slice(8, 10), 10);
+            if (mo >= 0 && mo < 12) dateLbl = `${mShort[mo]} ${dy}`;
+          }
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          if (dateLbl) {
+            ctx.fillStyle = 'rgba(255,255,255,0.92)';
+            ctx.font = `800 ${Math.round(it.r * 0.24)}px Inter, system-ui, sans-serif`;
+            ctx.fillText(dateLbl, bx, by - it.r * 0.30);
+          }
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = `900 ${Math.round(it.r * 0.44)}px Inter, system-ui, sans-serif`;
+          ctx.fillText(it.label, bx, by + it.r * 0.05);
+          ctx.fillStyle = 'rgba(255,255,255,0.92)';
+          ctx.font = `800 ${Math.round(it.r * 0.22)}px Inter, system-ui, sans-serif`;
+          ctx.fillText('KM', bx, by + it.r * 0.40);
+        }
+        ctx.restore();
+
+        // 4. Top-right active month tag (updates dynamically while bubbles drop!)
+        if (latestMonth >= 0) {
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = muteCol;
+          ctx.font = `800 ${Math.round(W * 0.036)}px Inter, system-ui, sans-serif`;
+          ctx.fillText(mShort[latestMonth], aRight, aTop + H * 0.008);
+        }
+
+        // 5. Crisp bottom footer divider + live count-up stats
+        ctx.strokeStyle = borderCol;
+        ctx.lineWidth = Math.max(1.5, W * 0.002);
+        ctx.beginPath(); ctx.moveTo(aLeft, aBot + 6); ctx.lineTo(aRight, aBot + 6); ctx.stroke();
+
+        const kmText = Math.round(cumKm).toLocaleString('en-US');
+        const bigY = aBot + (H - aBot) * 0.43;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillStyle = inkCol;
+        const kmPx = Math.round(W * 0.145);
+        ctx.font = `900 ${kmPx}px Inter, system-ui, sans-serif`;
+        ctx.fillText(kmText, aLeft, bigY + kmPx * 0.22);
+        const kmW = ctx.measureText(kmText).width;
+        ctx.font = `800 ${Math.round(W * 0.048)}px Inter, system-ui, sans-serif`;
+        ctx.fillStyle = muteCol;
+        ctx.fillText('KM', aLeft + kmW + W * 0.016, bigY + kmPx * 0.22);
+
+        // Bottom horizontal stat bar: ACTIVITIES | HOURS | +M | brand/handle
+        const rowY = H * 0.942;
+        const metaPx = Math.round(W * 0.025);
+        ctx.font = `800 ${metaPx}px Inter, system-ui, sans-serif`;
+        ctx.fillStyle = inkCol;
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'left';
+        ctx.fillText(`${cumActs} ACTIVITIES`, aLeft, rowY);
+        ctx.fillText(`${Math.round(cumDur / 3600)} HOURS`, aLeft + aW * 0.28, rowY);
+        ctx.fillText(`+${Math.round(cumElev).toLocaleString('en-US')} M`, aLeft + aW * 0.51, rowY);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = muteCol;
+        ctx.fillText((runnerName || 'RUNIMATE®').toUpperCase(), aRight, rowY);
+        return;
+      }
+
       if (st.tpl === 'story27') {
         // 32-second 12-scene editorial GPS recap film (inspired by @runmo.re)
         // Palette: Off-white #F5F2EB | Dark Navy #0E1A2B | Burnt Orange #E8541E | Teal Singlet #1698A0 | Orange Shoes #F05A1E
@@ -10267,7 +10616,7 @@
 
       appState.wrState.animStart = performance.now();
       appState.wrState.isAnimating = true;
-      const duration = appState.wrState.tpl === 'story27' ? 32000 : (appState.wrState.tpl === 'runnivate' ? 11500 : appState.wrState.durationMs);
+      const duration = appState.wrState.tpl === 'story27' ? 32000 : (appState.wrState.tpl === 'runnivate' ? 11500 : (appState.wrState.tpl === 'bubbles' ? 10500 : appState.wrState.durationMs));
 
       const step = (now) => {
         if (appState.activeTab !== 'runimate-wrapped') {
@@ -10692,7 +11041,8 @@
             }
             const origTxt = vidBtn.textContent;
             vidBtn.disabled = true;
-            vidBtn.textContent = '⏺️ 錄製 7.5s...';
+            const _recSec = appState.wrState.tpl === 'story27' ? '32s' : (appState.wrState.tpl === 'runnivate' ? '11.5s' : (appState.wrState.tpl === 'bubbles' ? '10.5s' : '7.5s'));
+            vidBtn.textContent = `⏺️ 錄製 ${_recSec}...`;
             const isStory = appState.wrState.ratio === '9:16';
             const off = document.createElement('canvas');
             off.width = 720; off.height = isStory ? 1280 : 960;
@@ -10714,7 +11064,7 @@
             recorder.start();
             const warmupMs = 220;
             const t0 = performance.now();
-            const dur = appState.wrState.tpl === 'story27' ? 32000 : (appState.wrState.tpl === 'runnivate' ? 11500 : appState.wrState.durationMs);
+            const dur = appState.wrState.tpl === 'story27' ? 32000 : (appState.wrState.tpl === 'runnivate' ? 11500 : (appState.wrState.tpl === 'bubbles' ? 10500 : appState.wrState.durationMs));
             const recStep = (now) => {
               const elapsed = now - t0;
               if (elapsed < warmupMs) {

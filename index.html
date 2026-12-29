@@ -9788,7 +9788,7 @@
         ctx.fillText(`+${Math.round(cumElev).toLocaleString('en-US')} M`, aLeft + aW * 0.51, rowY);
         ctx.textAlign = 'right';
         ctx.fillStyle = muteCol;
-        ctx.fillText((runnerName || 'RUNIMATE®').toUpperCase(), aRight, rowY);
+        ctx.fillText(((appState.trState && appState.trState.runnerName) || 'WRAPPED').toUpperCase(), aRight, rowY);
         return;
       }
 

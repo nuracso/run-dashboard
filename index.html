@@ -6028,8 +6028,24 @@
               vidBtn.disabled = false;
               vidBtn.textContent = origTxt;
             };
+            // Wait briefly for map tiles to finish loading on HKMAP so frame 0 isn't black!
+            if (appState.wrState.tpl === 'hkmap' && appState.wrState._mapTileCache) {
+              drawWrappedFrame(ctx, off.width, off.height, 0);
+              drawWrappedFrame(ctx, off.width, off.height, 0.90);
+              const waitEnd = performance.now() + 2000;
+              await new Promise(resolve => {
+                const check = () => {
+                  const vals = Array.from(appState.wrState._mapTileCache.values());
+                  const pending = vals.some(v => !v.ok && !v.err);
+                  if (!pending || performance.now() >= waitEnd) resolve();
+                  else setTimeout(check, 80);
+                };
+                check();
+              });
+              drawWrappedFrame(ctx, off.width, off.height, 0);
+            }
             recorder.start();
-            const warmupMs = 220;
+            const warmupMs = 260;
             const tStart = performance.now();
             const durationMs = 5500;
             const recStep = (now) => {
@@ -9552,56 +9568,99 @@
             maxLo: maxLo + dLo * padFrac
           };
         };
-        const homeBounds = computeBounds(homeRuns.length ? homeRuns : geoRuns, 0.22);
+        const homeBounds = computeBounds(homeRuns.length ? homeRuns : geoRuns, 0.12);
 
-        // Find longest run for finale spotlight (00:59!)
+        // Find longest run for finale spotlight
         let heroIdx = 0, maxD = -1;
         geoRuns.forEach((g, idx) => { if ((g.r.distKm || 0) > maxD) { maxD = g.r.distKm || 0; heroIdx = idx; } });
 
-        // Timeline: 0..0.86 chronological year replay | 0.86..1.00 longest-run finale
-        const isFinale = p >= 0.86;
-        const repP = Math.min(1, p / 0.86);
+        // Weighted timeline: overseas/away runs hold 9x LONGER so viewers can admire them!
+        const isAwayRun = (g) => !!g && (Math.abs(g.cLat - homeLat) >= 0.45 || Math.abs(g.cLng - homeLng) >= 0.45);
         const totalG = geoRuns.length;
-        const curFloat = totalG > 0 ? repP * totalG : 0;
-        const curIdx = Math.min(Math.max(0, totalG - 1), Math.floor(curFloat));
-        const curSub = curFloat - Math.floor(curFloat);
+        const cumW = new Float64Array(totalG + 1);
+        for (let i = 0; i < totalG; i++) {
+          cumW[i + 1] = cumW[i] + (isAwayRun(geoRuns[i]) ? 9.0 : 1.0);
+        }
+        const totalW = cumW[totalG] || 1;
+
+        // Timeline: 0..0.85 weighted chronological year replay | 0.85..1.00 longest-run finale (~3.3s hold!)
+        const isFinale = p >= 0.85;
+        const repP = Math.min(1, p / 0.85);
+        const targetW = repP * totalW;
+        let curIdx = Math.max(0, totalG - 1);
+        let curSub = 1;
+        if (totalG > 0 && repP < 1) {
+          for (let i = 0; i < totalG; i++) {
+            if (targetW < cumW[i + 1]) {
+              curIdx = i;
+              const segW = Math.max(0.0001, cumW[i + 1] - cumW[i]);
+              curSub = (targetW - cumW[i]) / segW;
+              break;
+            }
+          }
+        }
         const activeG = isFinale ? geoRuns[heroIdx] : geoRuns[curIdx];
 
-        // Camera bounds: switch smoothly to active run's own area if it's an overseas run (e.g. Tokyo / Taipei / Shizuoka)
-        const isAway = activeG && (Math.abs(activeG.cLat - homeLat) >= 0.45 || Math.abs(activeG.cLng - homeLng) >= 0.45);
-        const viewBounds = isAway ? computeBounds([activeG], 0.45) : homeBounds;
+        // Camera bounds: tight zoom on HK home cluster or smoothly switch to overseas run cluster
+        const isAway = isAwayRun(activeG);
+        const viewBounds = isAway ? computeBounds([activeG], 0.34) : homeBounds;
         const viewCenterLat = (viewBounds.minLa + viewBounds.maxLa) * 0.5;
         const viewCenterLng = (viewBounds.minLo + viewBounds.maxLo) * 0.5;
 
-        // Compute integer/fractional Web Mercator zoom fitting viewBounds inside upper map region
+        // TRUE FRACTIONAL Web Mercator zoom -> Hong Kong fills the upper canvas tightly with zero wasted border!
         const mapH = H * 0.78;
         const mapW = W;
         const mapCy = mapH * 0.50;
-        let zoom = 11;
-        for (let z = 14; z >= 8; z--) {
-          const spanX = (lon2x(viewBounds.maxLo, z) - lon2x(viewBounds.minLo, z)) * 256;
-          const spanY = (lat2y(viewBounds.minLa, z) - lat2y(viewBounds.maxLa, z)) * 256;
-          if (spanX <= mapW * 0.88 && spanY <= mapH * 0.76) { zoom = z; break; }
-        }
-        const zInt = Math.round(zoom);
+        const dLonZ0 = Math.max(0.0001, lon2x(viewBounds.maxLo, 0) - lon2x(viewBounds.minLo, 0));
+        const dLatZ0 = Math.max(0.0001, lat2y(viewBounds.minLa, 0) - lat2y(viewBounds.maxLa, 0));
+        const zFitX = Math.log2((mapW * 0.90) / (dLonZ0 * 256));
+        const zFitY = Math.log2((mapH * 0.78) / (dLatZ0 * 256));
+        const zoom = Math.max(8, Math.min(14.6, Math.min(zFitX, zFitY)));
+        const zInt = Math.min(15, Math.ceil(zoom));
+        const tilePx = 256 * Math.pow(2, zoom - zInt);
         const cxTile = lon2x(viewCenterLng, zInt);
         const cyTile = lat2y(viewCenterLat, zInt);
         const proj = (lat, lng) => [
-          W * 0.5 + (lon2x(lng, zInt) - cxTile) * 256,
-          mapCy + (lat2y(lat, zInt) - cyTile) * 256
+          W * 0.5 + (lon2x(lng, zInt) - cxTile) * tilePx,
+          mapCy + (lat2y(lat, zInt) - cyTile) * tilePx
         ];
+
+        // Pre-warm tiles for hero/finale & first overseas run in background so cuts are instant!
+        if (!st._hkPrewarmed && geoRuns.length) {
+          st._hkPrewarmed = true;
+          const warmClusters = [homeBounds, computeBounds([geoRuns[heroIdx]], 0.34)];
+          geoRuns.forEach(g => { if (isAwayRun(g) && warmClusters.length < 6) warmClusters.push(computeBounds([g], 0.34)); });
+          warmClusters.forEach(wb => {
+            const dlx = Math.max(0.0001, lon2x(wb.maxLo, 0) - lon2x(wb.minLo, 0));
+            const dly = Math.max(0.0001, lat2y(wb.minLa, 0) - lat2y(wb.maxLa, 0));
+            const wz = Math.max(8, Math.min(14.6, Math.min(Math.log2((mapW * 0.90) / (dlx * 256)), Math.log2((mapH * 0.78) / (dly * 256)))));
+            const wzi = Math.min(15, Math.ceil(wz));
+            const wtpx = 256 * Math.pow(2, wz - wzi);
+            const wcx = lon2x((wb.minLo + wb.maxLo) * 0.5, wzi);
+            const wcy = lat2y((wb.minLa + wb.maxLa) * 0.5, wzi);
+            const wtxSpan = Math.ceil(W / wtpx) + 1;
+            const wtySpan = Math.ceil(mapH / wtpx) + 1;
+            const wmax = Math.pow(2, wzi);
+            for (let ty = Math.floor(wcy - wtySpan / 2); ty <= Math.floor(wcy + wtySpan / 2); ty++) {
+              if (ty < 0 || ty >= wmax) continue;
+              for (let tx = Math.floor(wcx - wtxSpan / 2); tx <= Math.floor(wcx + wtxSpan / 2); tx++) {
+                reqTile(wzi, ((tx % wmax) + wmax) % wmax, ty);
+              }
+            }
+          });
+        }
 
         // 1. Solid dark base
         ctx.fillStyle = '#0D1014';
         ctx.fillRect(0, 0, W, H);
 
-        // 2. Render ArcGIS World Dark Gray Base map tiles cleanly (auto-cached!)
+        // 2. Render ArcGIS World Dark Gray Base map tiles smoothly at fractional zoom!
         ctx.save();
         ctx.beginPath();
         ctx.rect(0, 0, W, H * 0.88);
         ctx.clip();
-        const tilesX = Math.ceil(W / 256) + 2;
-        const tilesY = Math.ceil((H * 0.88) / 256) + 2;
+        const tilesX = Math.ceil(W / tilePx) + 2;
+        const tilesY = Math.ceil((H * 0.88) / tilePx) + 2;
         const startTx = Math.floor(cxTile - tilesX / 2);
         const startTy = Math.floor(cyTile - tilesY / 2);
         const maxT = Math.pow(2, zInt);
@@ -9610,10 +9669,10 @@
           for (let tx = startTx; tx <= startTx + tilesX; tx++) {
             const wtx = ((tx % maxT) + maxT) % maxT;
             const entry = reqTile(zInt, wtx, ty);
-            const dx = Math.round(W * 0.5 + (tx - cxTile) * 256);
-            const dy = Math.round(mapCy + (ty - cyTile) * 256);
+            const dx = W * 0.5 + (tx - cxTile) * tilePx;
+            const dy = mapCy + (ty - cyTile) * tilePx;
             if (entry.ok) {
-              ctx.drawImage(entry.img, dx, dy, 256, 256);
+              ctx.drawImage(entry.img, dx, dy, tilePx + 1, tilePx + 1);
             }
           }
         }
@@ -10994,7 +11053,7 @@
 
       appState.wrState.animStart = performance.now();
       appState.wrState.isAnimating = true;
-      const duration = appState.wrState.tpl === 'story27' ? 32000 : (appState.wrState.tpl === 'runnivate' ? 11500 : (appState.wrState.tpl === 'bubbles' ? 10500 : (appState.wrState.tpl === 'hkmap' ? 18000 : appState.wrState.durationMs)));
+      const duration = appState.wrState.tpl === 'story27' ? 32000 : (appState.wrState.tpl === 'runnivate' ? 11500 : (appState.wrState.tpl === 'bubbles' ? 10500 : (appState.wrState.tpl === 'hkmap' ? 22000 : appState.wrState.durationMs)));
 
       const step = (now) => {
         if (appState.activeTab !== 'runimate-wrapped') {
@@ -11419,7 +11478,7 @@
             }
             const origTxt = vidBtn.textContent;
             vidBtn.disabled = true;
-            const _recSec = appState.wrState.tpl === 'story27' ? '32s' : (appState.wrState.tpl === 'runnivate' ? '11.5s' : (appState.wrState.tpl === 'bubbles' ? '10.5s' : (appState.wrState.tpl === 'hkmap' ? '18s' : '7.5s')));
+            const _recSec = appState.wrState.tpl === 'story27' ? '32s' : (appState.wrState.tpl === 'runnivate' ? '11.5s' : (appState.wrState.tpl === 'bubbles' ? '10.5s' : (appState.wrState.tpl === 'hkmap' ? '22s' : '7.5s')));
             vidBtn.textContent = `⏺️ 錄製 ${_recSec}...`;
             const isStory = appState.wrState.ratio === '9:16';
             const off = document.createElement('canvas');
@@ -11442,7 +11501,7 @@
             recorder.start();
             const warmupMs = 220;
             const t0 = performance.now();
-            const dur = appState.wrState.tpl === 'story27' ? 32000 : (appState.wrState.tpl === 'runnivate' ? 11500 : (appState.wrState.tpl === 'bubbles' ? 10500 : (appState.wrState.tpl === 'hkmap' ? 18000 : appState.wrState.durationMs)));
+            const dur = appState.wrState.tpl === 'story27' ? 32000 : (appState.wrState.tpl === 'runnivate' ? 11500 : (appState.wrState.tpl === 'bubbles' ? 10500 : (appState.wrState.tpl === 'hkmap' ? 22000 : appState.wrState.durationMs)));
             const recStep = (now) => {
               const elapsed = now - t0;
               if (elapsed < warmupMs) {

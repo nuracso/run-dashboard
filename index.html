@@ -996,6 +996,7 @@
             <button type="button" data-wr-tpl="poster" class="wr-tpl-btn px-2.5 py-1.5 text-xs font-bold rounded-lg bg-white text-slate-600 border border-slate-200 hover:text-slate-900">POSTER</button>
             <button type="button" data-wr-tpl="story27" class="wr-tpl-btn px-2.5 py-1.5 text-xs font-bold rounded-lg bg-white text-slate-600 border border-slate-200 hover:text-slate-900">STORY27</button>
             <button type="button" data-wr-tpl="bubbles" class="wr-tpl-btn px-2.5 py-1.5 text-xs font-bold rounded-lg bg-white text-slate-600 border border-slate-200 hover:text-slate-900">BUBBLES</button>
+            <button type="button" data-wr-tpl="hkmap" class="wr-tpl-btn px-2.5 py-1.5 text-xs font-bold rounded-lg bg-white text-slate-600 border border-slate-200 hover:text-slate-900">HKMAP</button>
           </div>
           <div class="flex flex-wrap items-center gap-2.5">
             <div class="flex items-center gap-1 bg-slate-200/70 p-0.5 rounded-lg">
@@ -5716,7 +5717,18 @@
               elevM: Math.round(Number(a.total_elevation_gain ?? a.elevation_gain ?? 0) || 0),
               isHighlight: distKm >= 18 || a.race === true,
               isTrack: !normPts,
-              normPts: normPts || genDemoRouteShape(0, true, false)
+              normPts: normPts || genDemoRouteShape(0, true, false),
+              rawLatLngs: (Array.isArray(latlngs) && latlngs.length >= 2) ? (() => {
+                const maxP = 180;
+                if (latlngs.length <= maxP) return latlngs.map(pt => [Number(pt[0]), Number(pt[1])]);
+                const step = (latlngs.length - 1) / (maxP - 1);
+                const out = [];
+                for (let k = 0; k < maxP; k++) {
+                  const pt = latlngs[Math.round(k * step)];
+                  if (pt) out.push([Number(pt[0]), Number(pt[1])]);
+                }
+                return out;
+              })() : null
             });
           }));
         }
@@ -9444,6 +9456,348 @@
         return;
       }
 
+      if (st.tpl === 'hkmap') {
+        // Dark Hong Kong GPS route heat-trail map replay (exact recreation of @cwilliamc79 style)
+        // Uses ArcGIS World Dark Gray Base tiles (keyless, CORS-enabled) + real Intervals.icu lat/lng tracks!
+        if (!st._mapTileCache) st._mapTileCache = new Map();
+        const tileCache = st._mapTileCache;
+        const mShort = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+
+        const lon2x = (lon, z) => ((lon + 180) / 360) * Math.pow(2, z);
+        const lat2y = (lat, z) => {
+          const rad = Math.max(-85.0511, Math.min(85.0511, lat)) * Math.PI / 180;
+          return (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * Math.pow(2, z);
+        };
+
+        // Trigger smooth re-render when an ArcGIS tile finishes loading after preview stopped
+        const reqTile = (z, tx, ty) => {
+          const key = `${z}/${ty}/${tx}`;
+          let entry = tileCache.get(key);
+          if (entry) return entry;
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          entry = { img, ok: false, err: false };
+          tileCache.set(key, entry);
+          img.onload = () => {
+            entry.ok = true;
+            if (!appState.wrState.isAnimating && appState.wrState.tpl === 'hkmap') {
+              const cvs = document.getElementById('wr-preview-canvas');
+              if (cvs) drawWrappedFrame(cvs.getContext('2d'), cvs.width, cvs.height, 1);
+            }
+          };
+          img.onerror = () => { entry.err = true; };
+          img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${z}/${ty}/${tx}`;
+          return entry;
+        };
+
+        // Gather runs chronologically; build realistic HK fallback tracks only if in Demo mode without rawLatLngs
+        const sortedRuns = runs.slice().sort((a, b) => String(a.dateStr || '').localeCompare(String(b.dateStr || '')));
+        const hkCorridors = [
+          // Sha Tin Shing Mun River loop
+          [[22.3812,114.1872],[22.3878,114.1945],[22.3946,114.2018],[22.4005,114.2072],[22.4060,114.2125],[22.4110,114.2098],[22.4038,114.2030],[22.3962,114.1968],[22.3885,114.1905],[22.3812,114.1872]],
+          // Tolo Harbour Waterfront (Sha Tin -> Tai Po)
+          [[22.4058,114.2118],[22.4148,114.2125],[22.4232,114.2088],[22.4295,114.2022],[22.4352,114.1930],[22.4418,114.1848],[22.4485,114.1782],[22.4535,114.1730],[22.4460,114.1795],[22.4330,114.1955],[22.4150,114.2110]],
+          // Victoria Harbour (Central -> Wan Chai -> Causeway Bay -> North Point)
+          [[22.2852,114.1562],[22.2830,114.1640],[22.2825,114.1735],[22.2845,114.1820],[22.2875,114.1898],[22.2915,114.1972],[22.2932,114.2045],[22.2895,114.1950],[22.2840,114.1775],[22.2852,114.1562]],
+          // West Kowloon -> TST Promenade
+          [[22.3012,114.1565],[22.2980,114.1632],[22.2945,114.1688],[22.2962,114.1755],[22.3002,114.1825],[22.3042,114.1885],[22.2995,114.1805],[22.2950,114.1705],[22.3012,114.1565]],
+          // Lion Rock / MacLehose Trail section
+          [[22.3532,114.1765],[22.3568,114.1845],[22.3585,114.1920],[22.3552,114.2005],[22.3502,114.2082],[22.3468,114.2155]]
+        ];
+
+        const geoRuns = sortedRuns.map((r, i) => {
+          let pts = (Array.isArray(r.rawLatLngs) && r.rawLatLngs.length >= 2) ? r.rawLatLngs : null;
+          let isSynthetic = false;
+          if (!pts) {
+            isSynthetic = true;
+            const base = hkCorridors[i % hkCorridors.length];
+            const jLat = (Math.sin(i * 7.3) * 0.0022);
+            const jLng = (Math.cos(i * 5.9) * 0.0022);
+            pts = base.map(([la, lo]) => [la + jLat, lo + jLng]);
+          }
+          let sLat = 0, sLng = 0;
+          pts.forEach(([la, lo]) => { sLat += la; sLng += lo; });
+          const cLat = sLat / pts.length, cLng = sLng / pts.length;
+          return { r, pts, cLat, cLng, isSynthetic };
+        });
+
+        // Detect home cluster centroid (median lat/lng across all runs -> Hong Kong if in HK!)
+        const med = (arr) => {
+          if (!arr.length) return 0;
+          const s = arr.slice().sort((a, b) => a - b);
+          return s[Math.floor(s.length / 2)];
+        };
+        const homeLat = geoRuns.length ? med(geoRuns.map(g => g.cLat)) : 22.355;
+        const homeLng = geoRuns.length ? med(geoRuns.map(g => g.cLng)) : 114.175;
+        const isInHK = (lat, lng) => lat >= 22.12 && lat <= 22.62 && lng >= 113.80 && lng <= 114.48;
+        const homeLabel = isInHK(homeLat, homeLng) ? 'HONG KONG' : (geoRuns[0] ? (geoRuns[0].r.name || 'HOME BASE').toUpperCase().slice(0, 22) : 'HONG KONG');
+
+        // Determine bounding box for home cluster (tightly framed so routes fill upper 74% nicely!)
+        const homeRuns = geoRuns.filter(g => Math.abs(g.cLat - homeLat) < 0.45 && Math.abs(g.cLng - homeLng) < 0.45);
+        const computeBounds = (list, padFrac = 0.22) => {
+          let minLa = 90, maxLa = -90, minLo = 180, maxLo = -180;
+          list.forEach(g => g.pts.forEach(([la, lo]) => {
+            if (la < minLa) minLa = la;
+            if (la > maxLa) maxLa = la;
+            if (lo < minLo) minLo = lo;
+            if (lo > maxLo) maxLo = lo;
+          }));
+          if (!isFinite(minLa)) return { minLa: 22.24, maxLa: 22.48, minLo: 114.08, maxLo: 114.28 };
+          const dLa = Math.max(0.035, maxLa - minLa);
+          const dLo = Math.max(0.045, maxLo - minLo);
+          return {
+            minLa: minLa - dLa * padFrac,
+            maxLa: maxLa + dLa * padFrac,
+            minLo: minLo - dLo * padFrac,
+            maxLo: maxLo + dLo * padFrac
+          };
+        };
+        const homeBounds = computeBounds(homeRuns.length ? homeRuns : geoRuns, 0.22);
+
+        // Find longest run for finale spotlight (00:59!)
+        let heroIdx = 0, maxD = -1;
+        geoRuns.forEach((g, idx) => { if ((g.r.distKm || 0) > maxD) { maxD = g.r.distKm || 0; heroIdx = idx; } });
+
+        // Timeline: 0..0.86 chronological year replay | 0.86..1.00 longest-run finale
+        const isFinale = p >= 0.86;
+        const repP = Math.min(1, p / 0.86);
+        const totalG = geoRuns.length;
+        const curFloat = totalG > 0 ? repP * totalG : 0;
+        const curIdx = Math.min(Math.max(0, totalG - 1), Math.floor(curFloat));
+        const curSub = curFloat - Math.floor(curFloat);
+        const activeG = isFinale ? geoRuns[heroIdx] : geoRuns[curIdx];
+
+        // Camera bounds: switch smoothly to active run's own area if it's an overseas run (e.g. Tokyo / Taipei / Shizuoka)
+        const isAway = activeG && (Math.abs(activeG.cLat - homeLat) >= 0.45 || Math.abs(activeG.cLng - homeLng) >= 0.45);
+        const viewBounds = isAway ? computeBounds([activeG], 0.45) : homeBounds;
+        const viewCenterLat = (viewBounds.minLa + viewBounds.maxLa) * 0.5;
+        const viewCenterLng = (viewBounds.minLo + viewBounds.maxLo) * 0.5;
+
+        // Compute integer/fractional Web Mercator zoom fitting viewBounds inside upper map region
+        const mapH = H * 0.78;
+        const mapW = W;
+        const mapCy = mapH * 0.50;
+        let zoom = 11;
+        for (let z = 14; z >= 8; z--) {
+          const spanX = (lon2x(viewBounds.maxLo, z) - lon2x(viewBounds.minLo, z)) * 256;
+          const spanY = (lat2y(viewBounds.minLa, z) - lat2y(viewBounds.maxLa, z)) * 256;
+          if (spanX <= mapW * 0.88 && spanY <= mapH * 0.76) { zoom = z; break; }
+        }
+        const zInt = Math.round(zoom);
+        const cxTile = lon2x(viewCenterLng, zInt);
+        const cyTile = lat2y(viewCenterLat, zInt);
+        const proj = (lat, lng) => [
+          W * 0.5 + (lon2x(lng, zInt) - cxTile) * 256,
+          mapCy + (lat2y(lat, zInt) - cyTile) * 256
+        ];
+
+        // 1. Solid dark base
+        ctx.fillStyle = '#0D1014';
+        ctx.fillRect(0, 0, W, H);
+
+        // 2. Render ArcGIS World Dark Gray Base map tiles cleanly (auto-cached!)
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, W, H * 0.88);
+        ctx.clip();
+        const tilesX = Math.ceil(W / 256) + 2;
+        const tilesY = Math.ceil((H * 0.88) / 256) + 2;
+        const startTx = Math.floor(cxTile - tilesX / 2);
+        const startTy = Math.floor(cyTile - tilesY / 2);
+        const maxT = Math.pow(2, zInt);
+        for (let ty = startTy; ty <= startTy + tilesY; ty++) {
+          if (ty < 0 || ty >= maxT) continue;
+          for (let tx = startTx; tx <= startTx + tilesX; tx++) {
+            const wtx = ((tx % maxT) + maxT) % maxT;
+            const entry = reqTile(zInt, wtx, ty);
+            const dx = Math.round(W * 0.5 + (tx - cxTile) * 256);
+            const dy = Math.round(mapCy + (ty - cyTile) * 256);
+            if (entry.ok) {
+              ctx.drawImage(entry.img, dx, dy, 256, 256);
+            }
+          }
+        }
+        // Subtle contrast tint so glowing orange GPS lines pop vividly against map streets & water
+        ctx.fillStyle = 'rgba(10, 12, 16, 0.24)';
+        ctx.fillRect(0, 0, W, H * 0.88);
+        ctx.restore();
+
+        // 3. Draw GPS route heat-trails matching current camera view
+        const visibleInView = (g) => {
+          if (isAway) return g === activeG;
+          return Math.abs(g.cLat - homeLat) < 0.45 && Math.abs(g.cLng - homeLng) < 0.45;
+        };
+
+        const strokeRoute = (pts, frac, color, lw, alpha, glowBlur = 0) => {
+          if (!pts || pts.length < 2) return null;
+          const endF = Math.max(1, (pts.length - 1) * Math.max(0, Math.min(1, frac)));
+          const endI = Math.floor(endF);
+          const sub = endF - endI;
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lw;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          if (glowBlur > 0) {
+            ctx.shadowColor = color;
+            ctx.shadowBlur = glowBlur;
+          }
+          ctx.beginPath();
+          let lastX = 0, lastY = 0;
+          for (let i = 0; i <= endI && i < pts.length; i++) {
+            const [px, py] = proj(pts[i][0], pts[i][1]);
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+            lastX = px; lastY = py;
+          }
+          if (sub > 0.01 && endI + 1 < pts.length) {
+            const p0 = pts[endI], p1 = pts[endI + 1];
+            const [px, py] = proj(p0[0] + (p1[0] - p0[0]) * sub, p0[1] + (p1[1] - p0[1]) * sub);
+            ctx.lineTo(px, py);
+            lastX = px; lastY = py;
+          }
+          ctx.stroke();
+          ctx.restore();
+          return [lastX, lastY];
+        };
+
+        // Past completed routes build up a warm translucent heat glow ("卒到滑哂" effect!)
+        const completedCount = isFinale ? totalG : curIdx;
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        for (let i = 0; i < completedCount; i++) {
+          const g = geoRuns[i];
+          if (!visibleInView(g)) continue;
+          const dimF = isFinale ? 0.24 : 0.36;
+          strokeRoute(g.pts, 1, '#FF5C28', Math.max(2.0, W * 0.0032), dimF, 4);
+        }
+        ctx.restore();
+
+        // Active drawing route (or finale longest run spotlight!)
+        if (activeG) {
+          const drawFrac = isFinale ? 1 : Math.min(1, curSub * 1.15);
+          // Outer soft neon orange glow
+          strokeRoute(activeG.pts, drawFrac, '#FC4C02', Math.max(5.0, W * 0.0082), 0.42, 16);
+          // Crisp bright core line
+          const head = strokeRoute(activeG.pts, drawFrac, '#FF6A2B', Math.max(2.6, W * 0.0044), 1.0, 6);
+          // Glowing white-core leading dot racing along the route
+          if (head && !isFinale) {
+            ctx.save();
+            ctx.fillStyle = '#FFFFFF';
+            ctx.shadowColor = '#FC4C02';
+            ctx.shadowBlur = 14;
+            ctx.beginPath();
+            ctx.arc(head[0], head[1], Math.max(4.5, W * 0.0072), 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
+        }
+
+        // 4. Smooth fade into pure black bottom footer
+        const fadeG = ctx.createLinearGradient(0, H * 0.62, 0, H * 0.80);
+        fadeG.addColorStop(0, 'rgba(0,0,0,0)');
+        fadeG.addColorStop(0.65, 'rgba(0,0,0,0.82)');
+        fadeG.addColorStop(1, '#000000');
+        ctx.fillStyle = fadeG;
+        ctx.fillRect(0, H * 0.62, W, H * 0.19);
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, H * 0.80, W, H * 0.20);
+
+        // 5. Top fade scrim for razor-sharp header legibility
+        const topG = ctx.createLinearGradient(0, 0, 0, H * 0.15);
+        topG.addColorStop(0, 'rgba(0,0,0,0.62)');
+        topG.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = topG;
+        ctx.fillRect(0, 0, W, H * 0.15);
+
+        // 6. Top-left: Year + Location (or LONGEST RUN label at finale!)
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `800 ${Math.round(W * 0.056)}px Inter, system-ui, sans-serif`;
+        ctx.fillText(String(year), W * 0.048, H * 0.032);
+        ctx.fillStyle = 'rgba(255,255,255,0.62)';
+        ctx.font = `700 ${Math.round(W * 0.024)}px Inter, system-ui, sans-serif`;
+        let subLoc = homeLabel;
+        if (isFinale && activeG) {
+          subLoc = `LONGEST RUN · ${(activeG.r.name || 'RACE').toUpperCase().slice(0, 22)}`;
+        } else if (isAway && activeG) {
+          subLoc = (activeG.r.name || 'AWAY RUN').toUpperCase().slice(0, 22);
+        }
+        ctx.fillText(subLoc, W * 0.048, H * 0.032 + W * 0.062);
+
+        // 7. Top-right: Active month (or finale date + km!)
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = 'rgba(255,255,255,0.78)';
+        ctx.font = `700 ${Math.round(W * 0.030)}px Inter, system-ui, sans-serif`;
+        let trLbl = 'JAN';
+        if (isFinale && activeG) {
+          const ds = activeG.r.dateStr || '';
+          let dTxt = '';
+          if (ds.length >= 10) {
+            const mo = parseInt(ds.slice(5, 7), 10) - 1;
+            const dy = String(parseInt(ds.slice(8, 10), 10)).padStart(2, '0');
+            if (mo >= 0 && mo < 12) dTxt = `${mShort[mo]} ${dy} · `;
+          }
+          trLbl = `${dTxt}${(activeG.r.distKm || 0).toFixed(1)} KM`;
+        } else if (activeG) {
+          trLbl = mShort[Math.max(0, Math.min(11, activeG.r.monthIdx || 0))];
+        }
+        ctx.fillText(trLbl, W * 0.952, H * 0.038);
+
+        // 8. Live cumulative stats in pure black bottom footer
+        let cumKm = 0, cumDur = 0, cumElev = 0, cumRuns = 0;
+        const countUpTo = isFinale ? totalG : curIdx;
+        for (let i = 0; i < countUpTo; i++) {
+          const r = geoRuns[i].r;
+          cumKm += r.distKm || 0;
+          cumDur += r.durSec || 0;
+          cumElev += r.elevM || 0;
+          cumRuns += 1;
+        }
+        if (!isFinale && activeG) {
+          cumKm += (activeG.r.distKm || 0) * curSub;
+          cumDur += (activeG.r.durSec || 0) * curSub;
+          cumElev += (activeG.r.elevM || 0) * curSub;
+          if (curSub > 0.05) cumRuns += 1;
+        }
+
+        const kmStr = cumKm.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+        const bigY = H * 0.875;
+        ctx.font = `900 ${Math.round(W * 0.135)}px Inter, system-ui, sans-serif`;
+        const numW = ctx.measureText(kmStr).width;
+        ctx.font = `700 ${Math.round(W * 0.044)}px Inter, system-ui, sans-serif`;
+        const unitW = ctx.measureText(' KM').width;
+        const startX = (W - (numW + unitW)) * 0.5;
+
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `900 ${Math.round(W * 0.135)}px Inter, system-ui, sans-serif`;
+        ctx.fillText(kmStr, startX, bigY);
+        ctx.fillStyle = 'rgba(255,255,255,0.68)';
+        ctx.font = `700 ${Math.round(W * 0.044)}px Inter, system-ui, sans-serif`;
+        ctx.fillText(' KM', startX + numW, bigY);
+
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = 'rgba(255,255,255,0.62)';
+        ctx.font = `700 ${Math.round(W * 0.025)}px Inter, system-ui, sans-serif`;
+        const hrsStr = (cumDur / 3600).toFixed(1);
+        const elevStr = Math.round(cumElev).toLocaleString('en-US');
+        ctx.fillText(`${cumRuns} RUNS  /  ${hrsStr} HOURS  /  +${elevStr} M`, W * 0.5, bigY + H * 0.022);
+
+        // Subtle basemap credit right edge of map fade
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = 'rgba(255,255,255,0.34)';
+        ctx.font = `500 ${Math.round(W * 0.015)}px Inter, system-ui, sans-serif`;
+        ctx.fillText('Esri, HERE, Garmin, © OpenStreetMap contributors', W * 0.968, H * 0.792);
+        return;
+      }
+
       if (st.tpl === 'bubbles') {
         // Physics-based falling rainbow bubbles / circle-packing annual recap (inspired by @weishuoluo / @runarchive.js)
         const isDark = st.theme === 'dark';
@@ -10640,7 +10994,7 @@
 
       appState.wrState.animStart = performance.now();
       appState.wrState.isAnimating = true;
-      const duration = appState.wrState.tpl === 'story27' ? 32000 : (appState.wrState.tpl === 'runnivate' ? 11500 : (appState.wrState.tpl === 'bubbles' ? 10500 : appState.wrState.durationMs));
+      const duration = appState.wrState.tpl === 'story27' ? 32000 : (appState.wrState.tpl === 'runnivate' ? 11500 : (appState.wrState.tpl === 'bubbles' ? 10500 : (appState.wrState.tpl === 'hkmap' ? 18000 : appState.wrState.durationMs)));
 
       const step = (now) => {
         if (appState.activeTab !== 'runimate-wrapped') {
@@ -11065,7 +11419,7 @@
             }
             const origTxt = vidBtn.textContent;
             vidBtn.disabled = true;
-            const _recSec = appState.wrState.tpl === 'story27' ? '32s' : (appState.wrState.tpl === 'runnivate' ? '11.5s' : (appState.wrState.tpl === 'bubbles' ? '10.5s' : '7.5s'));
+            const _recSec = appState.wrState.tpl === 'story27' ? '32s' : (appState.wrState.tpl === 'runnivate' ? '11.5s' : (appState.wrState.tpl === 'bubbles' ? '10.5s' : (appState.wrState.tpl === 'hkmap' ? '18s' : '7.5s')));
             vidBtn.textContent = `⏺️ 錄製 ${_recSec}...`;
             const isStory = appState.wrState.ratio === '9:16';
             const off = document.createElement('canvas');
@@ -11088,7 +11442,7 @@
             recorder.start();
             const warmupMs = 220;
             const t0 = performance.now();
-            const dur = appState.wrState.tpl === 'story27' ? 32000 : (appState.wrState.tpl === 'runnivate' ? 11500 : (appState.wrState.tpl === 'bubbles' ? 10500 : appState.wrState.durationMs));
+            const dur = appState.wrState.tpl === 'story27' ? 32000 : (appState.wrState.tpl === 'runnivate' ? 11500 : (appState.wrState.tpl === 'bubbles' ? 10500 : (appState.wrState.tpl === 'hkmap' ? 18000 : appState.wrState.durationMs)));
             const recStep = (now) => {
               const elapsed = now - t0;
               if (elapsed < warmupMs) {
